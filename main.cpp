@@ -1,33 +1,36 @@
 #include <iostream>
 #include <thread>
+#include <vector>
+#include <syncstream>
 
-uint32_t Add(uint32_t range,uint32_t& sum)
+void task(int duration)
 {
-    sum = 0;
-
-    for (int i = 1; i <= range; ++i)
-    {
-        sum += i;
-    }
-
-    return sum;
-    //std::cout << sum << "\n";
+    std::this_thread::sleep_for(std::chrono::seconds(duration));
+    std::osyncstream(std::cout) << "Thread ID : " << std::this_thread::get_id() << "\n";
 }
 
 int main()
 {
 
-    uint32_t sum = 0;
-    std::thread thread_sum(Add,10,std::ref(sum));
-
     const uint32_t threadCount = std::thread::hardware_concurrency();
+    std::vector<std::thread> threadPool;
+
+    threadPool.reserve(threadCount);
+
+    for (int i = 0; i < threadCount; ++i)
+    {
+        std::thread thread(task,i);
+        threadPool.push_back(std::move(thread));
+    }
 
     std::cout << "Thread count: " << threadCount << "\n"; // total threads includes this one
-    std::cout << "Sum thread ID: " << thread_sum.get_id() << "\n";
     std::cout << "Main thread ID: " << std::this_thread::get_id() << "\n"; // main thread id
 
-    thread_sum.join(); // wait on main thread until thread_sum completes
-    std::cout << sum << "\n";
+    for (int i = 0; i < threadCount; ++i)
+    {
+        threadPool[i].join();
+    }
+
 
     return 0;
 }
