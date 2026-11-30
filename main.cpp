@@ -21,12 +21,8 @@ class Threadpool
 
             if (state==Working)
             {
-                volatile uint64_t sum = 0;
-                for (int64_t i = 0; i < INT64_MAX-1; ++i)
-                {
-                    sum += i;
-                }
-                std::osyncstream(std::cout) << "Thread ID : " << std::this_thread::get_id() << "\n" << sum;
+
+                std::osyncstream(std::cout) << "Thread ID : " << std::this_thread::get_id() << "\n";
             }
         }
     }
@@ -89,7 +85,7 @@ int main()
     Threadpool threadpool(threadCount);
 
 
-    std::queue<std::function<void()>> taskQueue;
+    std::queue<std::move_only_function<void()>> taskQueue; //std::function<ReturnType(paramaters)> varaibleName; Example:  std::function<void(int,float)> cullingFunctions;
     taskQueue.emplace([]() { task_sleep(1); }); // creates std::function from lambda, push would have created temp variable std::function instead
     uint32_t sum = 0;
     taskQueue.emplace([&sum]() { task_add(1000000); });
