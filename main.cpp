@@ -1,5 +1,6 @@
 #include <functional>
 #include <iostream>
+#include <mutex>
 #include <queue>
 #include <thread>
 #include <vector>
@@ -9,21 +10,30 @@
 
 class Threadpool
 {
-    enum State : int {Sleeping,Working,Exiting};
-    std::atomic<int> state = Sleeping;
+    std::atomic<bool> Exiting {false};
     std::vector<std::jthread> threads;
+
+    std::queue<std::move_only_function<void()>> taskQueue; //  std::function<ReturnType(parameters)> variableName;     Example:  std::function<void(int,float)> cullingFunctions;
+    std::mutex queueMutex;
+    std::atomic<uint32_t> taskCount{0};
+    std::atomic<uint32_t> unfinishedTasks{0};
+
 
     void WaitOrWork()
     {
-        while (state!=Exiting)
+
+        while (true)
         {
-            state.wait(Sleeping); // if state is sleeping then wait until value changes so it doesn't run cpu and 100% checking empty while loop
+            if (Exiting)
+                return;
 
-            if (state==Working)
-            {
 
-                std::osyncstream(std::cout) << "Thread ID : " << std::this_thread::get_id() << "\n";
-            }
+            taskCount.wait(0);
+            if (Exiting)
+                return;
+
+            RunTask();
+
         }
     }
 
@@ -38,24 +48,70 @@ public:
         }
     }
 
-    void Wakeup()
+    bool IsWorking()
     {
-        state = Working;
-        state.notify_all();
+        if (unfinishedTasks.load() > 0)
+            return true;
+        else
+            return false;
     }
 
-    void GoToSleep()
+    void Enqueue(std::move_only_function<void()> function)
     {
-        state = Sleeping;
+        std::lock_guard lock(queueMutex);
+        taskQueue.emplace(std::move(function));
+        unfinishedTasks.fetch_add(1);
+        taskCount.fetch_add(1);
+        taskCount.notify_one();
+    }
+
+    void Wait()
+    {
+        while (IsWorking())
+        {
+            //std::this_thread::yield(); // main thread is just waiting, sitting idle until work finishes
+            if (!RunTask())
+                std::this_thread::yield(); // now main thread is participating too [it will grab tasks but wait if it's done,queue is empty but other threads are still finishing their tasks]
+        }
+
+    }
+
+    bool RunTask()
+    {
+        std::move_only_function<void()> task;
+
+        {
+            std::lock_guard lock(queueMutex);    // it will be unlocked after getting out of scope
+            if (!taskQueue.empty())
+            {
+                task = std::move(taskQueue.front());
+                taskQueue.pop();
+
+                taskCount.fetch_sub(1);
+            }
+
+        }
+
+        if (task)
+        {
+            task();
+            unfinishedTasks.fetch_sub(1);
+            return true;
+        }
+
+        return false;
     }
 
     ~Threadpool()
     {
-        state = Exiting;
-        state.notify_all();
+        Exiting = true;
+        taskCount.store(1); // threads are waiting on the taskCount so set it 1 to wake them up so they can exit
+        taskCount.notify_all();
     }
 
 };
+
+
 
 
 void task_sleep(int duration)
@@ -64,43 +120,53 @@ void task_sleep(int duration)
     std::osyncstream(std::cout) << "Thread ID : " << std::this_thread::get_id() << "\n";
 }
 
-uint32_t task_add(uint32_t upto)
+void task_add(uint32_t upto)
 {
     uint32_t sum = 0;
-    for (int i = 0; i < upto; ++i)
+    for (uint32_t i = 0; i < upto; ++i)
     {
-        sum += i;
+        sum += i * 3 + (i ^ 0x5555);
     }
 
-    return sum;
+    volatile int32_t sum2 = sum;
+    //return sum;
 }
 
 int main()
 {
 
     Timer timer;
-    timer.startTimer();
 
     const uint32_t threadCount = std::thread::hardware_concurrency();
-    Threadpool threadpool(threadCount);
-
-
-    std::queue<std::move_only_function<void()>> taskQueue; //std::function<ReturnType(paramaters)> varaibleName; Example:  std::function<void(int,float)> cullingFunctions;
-    taskQueue.emplace([]() { task_sleep(1); }); // creates std::function from lambda, push would have created temp variable std::function instead
-    uint32_t sum = 0;
-    taskQueue.emplace([&sum]() { task_add(1000000); });
-
-
+    Threadpool threadpool(threadCount - 1); // main thread will participate too
 
     std::cout << "Thread count: " << threadCount << "\n"; // total threads includes this one
     std::cout << "Main thread ID: " << std::this_thread::get_id() << "\n"; // main thread id
 
+
+    timer.startTimer();
+
+    for (int i = 0; i < 16; ++i)
+    {
+        task_add(UINT32_MAX);
+    }
+
     timer.endTimer();
 
 
-    threadpool.Wakeup();
+    timer.startTimer();
 
-    std::this_thread::sleep_for(std::chrono::minutes(3));
+    for (int i = 0; i < 16; ++i)
+    {
+        threadpool.Enqueue([]() { task_add(UINT32_MAX); }); // using lambda instead of push to avoid temp variable creation
+    }
+
+
+    threadpool.Wait();
+
+
+    timer.endTimer();
+
 
     return 0;
 }
