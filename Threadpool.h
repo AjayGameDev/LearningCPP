@@ -19,32 +19,15 @@ class Threadpool
 
     void WaitOrWork()
     {
-        //constexpr uint32_t maxSpins = 100000; // 1 ms
-
-
         while (true)
         {
             if (Exiting)
                 return;
 
-            uint32_t spins = 0;
+            taskCount.wait(0); // this is kindof while loop putting thread to sleep until task count is not zero
 
-            while (taskCount.load() == 0)
-            {
-                if (Exiting)
-                    return;
-
-                //if (spins<maxSpins)
-                //{
-                //    std::this_thread::yield();
-                //    spins++;
-                //}
-                //else
-                    taskCount.wait(0);
-            }
-
-
-
+            if (Exiting)
+                return;     // after wake up execution will start from taskCount.wait so check if this is for exiting
 
             RunTask();
 
@@ -72,11 +55,14 @@ public:
 
     void Enqueue(std::move_only_function<void()> function)
     {
-        std::lock_guard lock(queueMutex);
-        taskQueue.emplace(std::move(function));
-        unfinishedTasks.fetch_add(1);
-        taskCount.fetch_add(1);
-        taskCount.notify_one();
+        {
+            std::scoped_lock lock(queueMutex);        // lock the queue
+            taskQueue.emplace(std::move(function));
+            unfinishedTasks.fetch_add(1);
+            taskCount.fetch_add(1);
+        }                                           // queue will be unlocked here automatically after it goes out of scope
+
+        taskCount.notify_one(); // notify after releasing the lock
     }
 
     void Wait()
@@ -92,10 +78,13 @@ public:
 
     bool RunTask()
     {
+        if (taskCount.load(std::memory_order_relaxed) == 0)
+            return false;
+
         std::move_only_function<void()> task;
 
         {
-            std::lock_guard lock(queueMutex);    // it will be unlocked after getting out of scope
+            std::scoped_lock lock(queueMutex);    // it will be unlocked after getting out of scope
             if (!taskQueue.empty())
             {
                 task = std::move(taskQueue.front());
@@ -119,8 +108,8 @@ public:
     ~Threadpool()
     {
         Exiting = true;
-        taskCount.store(1); // threads are waiting on the taskCount so set it 1 to wake them up so they can exit
-        taskCount.notify_all();
+        taskCount.fetch_add(1); // threads are waiting on the taskCount so set it 1 to wake them up so they can exit
+        taskCount.notify_all(); // tell OS to wakeup all threads sleeping on this variable
     }
 
 };
